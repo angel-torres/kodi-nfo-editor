@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kodi NFO Editor</title>
+    <link rel="icon" href="data:,">
+    <style>
+        body { font-family: Arial, sans-serif; margin: 0; display: flex; height: 100vh; background-color: #f4f4f9; }
+        #sidebar { width: 350px; background-color: #2c3e50; color: white; display: flex; flex-direction: column; border-right: 1px solid #1a252f; }
+        
+        /* Updated sidebar header to use Flexbox for the side-by-side buttons */
+        #sidebar-header { padding: 15px; background-color: #1a252f; display: flex; gap: 8px; }
+        #sidebar-header button { padding: 10px; cursor: pointer; background-color: #3498db; color: white; border: none; border-radius: 4px; font-weight: bold; }
+        #sidebar-header button:hover { background-color: #2980b9; }
+        .btn-load { flex-grow: 1; } /* Makes the Load button stretch */
+        .btn-refresh { font-size: 1.2em; padding: 10px 15px !important; } /* Sizes the refresh icon */
+        
+        #file-list-container { flex-grow: 1; overflow-y: auto; padding: 10px 0; }
+        
+        ul.tree-list { list-style-type: none; padding-left: 15px; margin: 0; }
+        #file-list-container > ul.tree-list { padding-left: 0; } 
+        
+        details summary { padding: 8px 15px; cursor: pointer; font-weight: bold; background-color: #34495e; border-bottom: 1px solid #2c3e50; user-select: none; }
+        details summary:hover { background-color: #3d566e; }
+        
+        .file-item { padding: 8px 15px 8px 35px; cursor: pointer; border-bottom: 1px solid #2c3e50; font-size: 0.9em; word-break: break-all; }
+        .file-item:hover { background-color: #3d566e; }
+        .file-item.active { background-color: #e74c3c; color: white; }
+
+        #main-content { flex-grow: 1; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; }
+        .editor-section { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); margin-bottom: 20px; display: none; }
+        
+        .xml-group { margin-left: 20px; border-left: 2px solid #ecf0f1; padding-left: 15px; margin-bottom: 10px; }
+        .group-title { font-weight: bold; color: #7f8c8d; margin: 10px 0 5px 0; text-transform: uppercase; font-size: 0.85em; }
+        .form-group { margin-bottom: 10px; display: flex; align-items: center; }
+        .form-group label { width: 150px; font-weight: bold; color: #333; font-size: 0.9em; }
+        .form-group input { flex-grow: 1; padding: 6px; border: 1px solid #ccc; border-radius: 4px; }
+        
+        .button-group { margin-bottom: 20px; display: flex; gap: 10px; align-items: center; }
+        .add-new-group { display: flex; gap: 10px; margin-bottom: 25px; padding-bottom: 20px; border-bottom: 1px dashed #ccc; }
+        .add-new-group input { flex-grow: 1; padding: 8px; }
+        
+        .btn { padding: 10px 15px; cursor: pointer; border: none; border-radius: 4px; color: white; font-weight: bold; }
+        .btn-save { background-color: #2ecc71; }
+        .btn-save:hover { background-color: #27ae60; }
+        .btn-cancel { background-color: #95a5a6; }
+        .btn-cancel:hover { background-color: #7f8c8d; }
+        .btn-add { background-color: #9b59b6; }
+        
+        #save-notification { color: #27ae60; font-weight: bold; display: none; }
+    </style>
+</head>
+<body>
+
+    <div id="sidebar">
+        <div id="sidebar-header">
+            <button class="btn-load" onclick="requestRootFolder()">Load NFO Files</button>
+            <!-- New Refresh Button -->
+            <button class="btn-refresh" onclick="refreshDirectory()" title="Refresh Folders">&#x21bb;</button>
+        </div>
+        <div id="file-list-container"></div>
+    </div>
+
+    <div id="main-content">
+        <div id="editor-container" class="editor-section">
+            <h2 id="current-file-name">Select a file</h2>
+            
+            <div class="button-group">
+                <button class="btn btn-save" onclick="saveChanges()">Save Changes</button>
+                <button class="btn btn-cancel" onclick="cancelChanges()">Cancel</button>
+                <span id="save-notification">&#10004; Saved.</span>
+            </div>
+
+            <div class="add-new-group">
+                <input type="text" id="new-tag-name" placeholder="Root Tag name (e.g., artist)" list="tag-suggestions">
+                <datalist id="tag-suggestions"></datalist>
+                
+                <input type="text" id="new-tag-value" placeholder="Value">
+                <button class="btn btn-add" onclick="addNewEntry()">Add Entry</button>
+            </div>
+            
+            <div id="xml-form"></div>
+        </div>
+    </div>
+
+    <script>
+        let currentFilePath = null;
+        let currentXmlDoc = null;
+        let rootElement = null;
+        let activeNodes = []; 
+
+        async function requestRootFolder() {
+            const defaultPath = "\\\\192.168.1.101\\e$\\Music Videos";
+            const rootPath = prompt("Enter the full network or local folder path:", defaultPath);
+            
+            if (!rootPath) return; 
+
+            try {
+                const setRes = await fetch('/api/set-directory', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path: rootPath })
+                });
+
+                if (!setRes.ok) throw new Error("Failed to set directory");
+
+                await fetchAndRenderTree();
+
+            } catch (error) {
+                console.error(error);
+                alert("Error connecting to folder. Check the console for details.");
+            }
+        }
+
+        // New function specifically for the refresh button
+        async function refreshDirectory() {
+            try {
+                const fileRes = await fetch('/api/files');
+                
+                if (!fileRes.ok) {
+                    if (fileRes.status === 400) {
+                        alert("No folder currently loaded. Please load a folder first.");
+                        return;
+                    }
+                    throw new Error('Failed to load file tree');
+                }
+                
+                await fetchAndRenderTree(fileRes);
+                
+                // Optional visual feedback that refresh succeeded
+                const container = document.getElementById('file-list-container');
+                container.style.opacity = '0.5';
+                setTimeout(() => container.style.opacity = '1', 200);
+
+            } catch (error) {
+                console.error(error);
+                alert("Error refreshing folder. Check the console for details.");
+            }
+        }
+
+        // Reusable function to fetch the JSON and build the tree HTML
+        async function fetchAndRenderTree(existingResponse = null) {
+            const fileRes = existingResponse || await fetch('/api/files');
+            if (!fileRes.ok) throw new Error('Failed to load file tree');
+            
+            const treeData = await fileRes.json();
+            const container = document.getElementById('file-list-container');
+            container.innerHTML = '';
+            
+            if (treeData.length === 0) {
+                container.innerHTML = '<div style="padding: 15px;">No .nfo files found.</div>';
+                return;
+            }
+
+            container.appendChild(buildTreeHTML(treeData));
+        }
+
+        function buildTreeHTML(nodes) {
+            const ul = document.createElement('ul');
+            ul.className = 'tree-list';
+            
+            nodes.forEach(node => {
+                const li = document.createElement('li');
+                
+                if (node.type === 'directory') {
+                    const details = document.createElement('details');
+                    const summary = document.createElement('summary');
+                    summary.textContent = `📁 ${node.name}`;
+                    
+                    details.appendChild(summary);
+                    details.appendChild(buildTreeHTML(node.children));
+                    li.appendChild(details);
+                } else {
+                    li.textContent = `📄 ${node.name}`;
+                    li.className = 'file-item';
+                    li.onclick = () => selectFile(node.path, node.name, li);
+                }
+                
+                ul.appendChild(li);
+            });
+            
+            return ul;
+        }
+
+        async function selectFile(relativePath, fileName, listItemElement) {
+            document.querySelectorAll('.file-item').forEach(el => el.classList.remove('active'));
+            listItemElement.classList.add('active');
+
+            currentFilePath = relativePath;
+            document.getElementById('current-file-name').textContent = fileName;
+            document.getElementById('editor-container').style.display = 'block';
+            document.getElementById('save-notification').style.display = 'none';
+
+            await parseAndDisplayXML();
+        }
+
+        async function parseAndDisplayXML() {
+            try {
+                const response = await fetch(`/api/file?path=${encodeURIComponent(currentFilePath)}`);
+                const text = await response.text();
+                
+                const parser = new DOMParser();
+                currentXmlDoc = parser.parseFromString(text, "text/xml");
+                rootElement = currentXmlDoc.documentElement;
+                
+                renderForm();
+                updateTagSuggestions();
+            } catch (error) {
+                console.error(error);
+                alert("Failed to load file content.");
+            }
+        }
+
+        function renderForm() {
+            const formContainer = document.getElementById('xml-form');
+            formContainer.innerHTML = '';
+            activeNodes = []; 
+
+            buildNodesRecursive(rootElement, formContainer);
+        }
+
+        function buildNodesRecursive(parentElement, container) {
+            Array.from(parentElement.children).forEach(node => {
+                if (node.children.length === 0) {
+                    const group = document.createElement('div');
+                    group.className = 'form-group';
+                    
+                    const label = document.createElement('label');
+                    label.textContent = node.nodeName;
+                    
+                    const input = document.createElement('input');
+                    input.type = 'text';
+                    input.value = node.textContent;
+                    
+                    activeNodes.push(node);
+                    input.dataset.id = activeNodes.length - 1;
+
+                    group.appendChild(label);
+                    group.appendChild(input);
+                    container.appendChild(group);
+                } else {
+                    const groupTitle = document.createElement('div');
+                    groupTitle.className = 'group-title';
+                    groupTitle.textContent = node.nodeName;
+                    container.appendChild(groupTitle);
+
+                    const nestedContainer = document.createElement('div');
+                    nestedContainer.className = 'xml-group';
+                    container.appendChild(nestedContainer);
+                    
+                    buildNodesRecursive(node, nestedContainer);
+                }
+            });
+        }
+
+        function updateTagSuggestions() {
+            const dataList = document.getElementById('tag-suggestions');
+            dataList.innerHTML = '';
+            
+            const uniqueTags = new Set(['artist', 'genre']);
+            
+            if (rootElement) {
+                Array.from(rootElement.children).forEach(node => {
+                    uniqueTags.add(node.nodeName);
+                });
+            }
+            
+            uniqueTags.forEach(tag => {
+                const option = document.createElement('option');
+                option.value = tag;
+                dataList.appendChild(option);
+            });
+        }
+
+        function addNewEntry() {
+            const nameInput = document.getElementById('new-tag-name');
+            const valueInput = document.getElementById('new-tag-value');
+            const tagName = nameInput.value.trim().toLowerCase();
+            const tagValue = valueInput.value.trim();
+
+            if (!tagName) return;
+
+            const newElement = currentXmlDoc.createElement(tagName);
+            newElement.textContent = tagValue;
+            
+            const titleNodes = currentXmlDoc.getElementsByTagName('title');
+            
+            if (titleNodes.length > 0) {
+                const titleNode = titleNodes[0];
+                const parentNode = titleNode.parentNode;
+                
+                let indentText = '\n  '; 
+                if (titleNode.previousSibling && titleNode.previousSibling.nodeType === Node.TEXT_NODE) {
+                    indentText = titleNode.previousSibling.nodeValue;
+                }
+                
+                const indentNode = currentXmlDoc.createTextNode(indentText);
+                const nextNode = titleNode.nextSibling;
+                
+                parentNode.insertBefore(indentNode, nextNode);
+                parentNode.insertBefore(newElement, nextNode);
+            } else {
+                rootElement.appendChild(newElement);
+            }
+
+            nameInput.value = '';
+            valueInput.value = '';
+            renderForm();
+            updateTagSuggestions();
+        }
+
+        async function saveChanges() {
+            if (!currentFilePath || !currentXmlDoc) return;
+
+            const inputs = document.querySelectorAll('#xml-form input');
+            inputs.forEach(input => {
+                const nodeId = input.dataset.id;
+                if (activeNodes[nodeId]) {
+                    activeNodes[nodeId].textContent = input.value;
+                }
+            });
+
+            const serializer = new XMLSerializer();
+            let rawXmlString = serializer.serializeToString(currentXmlDoc);
+            
+            rawXmlString = rawXmlString.replace(/<\?xml.*?\?>\s*/gi, '');
+            const finalXmlString = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n' + rawXmlString;
+
+            try {
+                const response = await fetch(`/api/file?path=${encodeURIComponent(currentFilePath)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain' },
+                    body: finalXmlString
+                });
+
+                if (response.ok) {
+                    const notification = document.getElementById('save-notification');
+                    notification.style.display = 'inline';
+                    
+                    setTimeout(() => {
+                        notification.style.display = 'none';
+                    }, 5000);
+                } else {
+                    throw new Error("Server returned an error.");
+                }
+            } catch (error) {
+                console.error(error);
+                alert("Save failed.");
+            }
+        }
+
+        function cancelChanges() {
+            if (currentFilePath) {
+                document.getElementById('new-tag-name').value = '';
+                document.getElementById('new-tag-value').value = '';
+                document.getElementById('save-notification').style.display = 'none';
+                parseAndDisplayXML();
+            }
+        }
+
+        updateTagSuggestions();
+    </script>
+</body>
+</html>
